@@ -11,7 +11,7 @@ const io = new Server(server, {
 
 app.use(express.static(path.join(__dirname, '/')));
 
-let cameras = {}; // Guarda { socketId: name }
+let cameras = {}; // { socketId: { name, battery, charging } }
 let monitors = new Set();
 
 io.on('connection', (socket) => {
@@ -20,9 +20,26 @@ io.on('connection', (socket) => {
     // Registro da Câmera
     socket.on('register-camera', (data) => {
         const camName = (typeof data === 'object' && data.cameraName) ? data.cameraName : (data || "Câmera");
-        cameras[socket.id] = camName;
+        cameras[socket.id] = {
+            name: camName,
+            battery: data.battery || null,
+            charging: data.charging || false
+        };
         console.log(`Câmera registrada [${socket.id}]: ${camName}`);
         io.emit('update-camera-list', cameras);
+    });
+
+    // Atualização de Telemetria (Bateria / Status)
+    socket.on('camera-telemetry', (data) => {
+        if (cameras[socket.id]) {
+            cameras[socket.id].battery = data.battery;
+            cameras[socket.id].charging = data.charging;
+            io.emit('update-telemetry', {
+                cameraId: socket.id,
+                battery: data.battery,
+                charging: data.charging
+            });
+        }
     });
 
     // Registro do Monitor
@@ -78,18 +95,21 @@ io.on('connection', (socket) => {
         }
     });
 
-    // Controles Remotos (Alternar Câmera / Lanterna)
+    // Controles Remotos (Câmera, Lanterna, Zoom, Sirene, Tela Preta, Vibração)
     socket.on('camera-control', (data) => {
         const targetCamId = data.targetCameraId || data.targetId;
         if (targetCamId) {
-            io.to(targetCamId).emit('camera-control', { action: data.action });
+            io.to(targetCamId).emit('camera-control', { 
+                action: data.action,
+                value: data.value 
+            });
         }
     });
 
     // Desconexão de Dispositivos
     socket.on('disconnect', () => {
         if (cameras[socket.id]) {
-            console.log(`Câmera desconectada: ${cameras[socket.id]}`);
+            console.log(`Câmera desconectada: ${cameras[socket.id].name}`);
             delete cameras[socket.id];
             io.emit('update-camera-list', cameras);
         }
