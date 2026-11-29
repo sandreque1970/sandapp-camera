@@ -15,12 +15,31 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <style>
-        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 20px; }
+        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 20px; margin: 0; }
         video { width: 100%; max-width: 640px; background: #000; border: 2px solid #444; border-radius: 8px; margin-top: 10px; }
         input { padding: 10px; border-radius: 5px; border: 1px solid #444; background: #222; color: #fff; text-align: center; font-size: 16px; }
         .btn { padding: 10px 20px; border-radius: 5px; border: none; background: #28a745; color: #fff; font-size: 16px; cursor: pointer; margin-left: 5px; }
         .btn:hover { background: #218838; }
         .status { margin-top: 15px; color: #aaa; font-weight: bold; }
+        
+        /* Camada Modo Tela Preta (Blackout) */
+        #blackoutOverlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0;
+            width: 100vw; height: 100vh;
+            background: #000000;
+            z-index: 9999;
+            justify-content: center;
+            align-items: flex-end;
+            padding-bottom: 30px;
+            box-sizing: border-box;
+        }
+        #blackoutHint {
+            color: #222;
+            font-size: 12px;
+            user-select: none;
+        }
     </style>
 </head>
 <body>
@@ -35,17 +54,30 @@
     <audio id="remoteAudio" autoplay></audio>
     <div class="status" id="status">Aguardando início...</div>
 
+    <!-- Tela Preta Discreta -->
+    <div id="blackoutOverlay" ondblclick="toggleBlackout(false)">
+        <span id="blackoutHint">Toque duplo para restaurar tela</span>
+    </div>
+
     <script>
         const socket = io();
         const localVideo = document.getElementById('localVideo');
         const remoteAudio = document.getElementById('remoteAudio');
         const statusDiv = document.getElementById('status');
+        const blackoutOverlay = document.getElementById('blackoutOverlay');
         
         let localStream = null;
         let peerConnections = {};
         let wakeLock = null;
         let currentFacingMode = 'environment';
         let isTorchOn = false;
+        let isBlackout = false;
+
+        // Variáveis da Sirene (Web Audio API)
+        let audioCtx = null;
+        let sirenOsc = null;
+        let sirenInterval = null;
+        let isSirenActive = false;
 
         const config = { 
             iceServers: [
@@ -77,16 +109,36 @@
             }
         }
 
+        async function setupBatteryTelemetry() {
+            if ('getBattery' in navigator) {
+                try {
+                    const battery = await navigator.getBattery();
+                    const sendBattery = () => {
+                        socket.emit('camera-telemetry', {
+                            battery: Math.round(battery.level * 100),
+                            charging: battery.charging
+                        });
+                    };
+                    sendBattery();
+                    battery.addEventListener('levelchange', sendBattery);
+                    battery.addEventListener('chargingchange', sendBattery);
+                    setInterval(sendBattery, 30000); // Reforço a cada 30s
+                } catch (e) {
+                    console.log("Telemetria de bateria indisponível:", e);
+                }
+            }
+        }
+
         async function getMediaStream() {
-            const constraints = {
+            return await navigator.mediaDevices.getUserMedia({
                 video: { 
                     facingMode: currentFacingMode,
                     width: { ideal: 640 },
-                    height: { ideal: 480 }
+                    height: { ideal: 480 },
+                    frameRate: { max: 30 }
                 },
                 audio: true
-            };
-            return await navigator.mediaDevices.getUserMedia(constraints);
+            });
         }
 
         async function startCamera() {
@@ -104,7 +156,22 @@
                 statusDiv.style.color = "#55ff55";
 
                 await requestWakeLock();
-                socket.emit('register-camera', { cameraName: nameInput });
+                
+                let initialBattery = null;
+                let initialCharging = false;
+                if ('getBattery' in navigator) {
+                    const bat = await navigator.getBattery();
+                    initialBattery = Math.round(bat.level * 100);
+                    initialCharging = bat.charging;
+                }
+
+                socket.emit('register-camera', { 
+                    cameraName: nameInput,
+                    battery: initialBattery,
+                    charging: initialCharging
+                });
+
+                setupBatteryTelemetry();
             } catch (e) {
                 alert("Erro ao acessar câmera/microfone: " + e.message);
             }
@@ -175,10 +242,55 @@
             }
         });
 
+        function toggleBlackout(forceState) {
+            isBlackout = (typeof forceState === 'boolean') ? forceState : !isBlackout;
+            blackoutOverlay.style.display = isBlackout ? 'flex' : 'none';
+        }
+
+        function toggleSiren() {
+            if (isSirenActive) {
+                clearInterval(sirenInterval);
+                if (sirenOsc) {
+                    sirenOsc.stop();
+                    sirenOsc.disconnect();
+                }
+                isSirenActive = false;
+            } else {
+                try {
+                    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+                    sirenOsc = audioCtx.createOscillator();
+                    const gainNode = audioCtx.createGain();
+                    
+                    sirenOsc.type = 'sawtooth';
+                    sirenOsc.frequency.setValueAtTime(650, audioCtx.currentTime);
+                    gainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
+
+                    sirenOsc.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    sirenOsc.start();
+
+                    let high = true;
+                    sirenInterval = setInterval(() => {
+                        if (sirenOsc && audioCtx) {
+                            sirenOsc.frequency.exponentialRampToValueAtTime(high ? 1150 : 650, audioCtx.currentTime + 0.35);
+                            high = !high;
+                        }
+                    }, 400);
+
+                    isSirenActive = true;
+                } catch (e) {
+                    console.log("Erro ao iniciar sirene:", e);
+                }
+            }
+        }
+
         socket.on('camera-control', async (data) => {
             if (data.action === 'toggle-camera') {
                 try {
                     currentFacingMode = (currentFacingMode === 'environment') ? 'user' : 'environment';
+                    isTorchOn = false;
                     
                     if (localStream) {
                         localStream.getTracks().forEach(track => track.stop());
@@ -207,9 +319,380 @@
                     if (capabilities.torch) {
                         isTorchOn = !isTorchOn;
                         await videoTrack.applyConstraints({ advanced: [{ torch: isTorchOn }] });
-                    } else {
-                        alert("Lanterna não suportada neste dispositivo.");
                     }
+                }
+            } else if (data.action === 'set-zoom') {
+                if (localStream) {
+                    const videoTrack = localStream.getVideoTracks()[0];
+                    const capabilities = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+                    if (capabilities.zoom) {
+                        const min = capabilities.zoom.min || 1;
+                        const max = capabilities.zoom.max || 4;
+                        // Mapeia o slider (1 a 4) proporcionalmente à capacidade real da lente
+                        const targetZoom = min + ((data.value - 1) / 3) * (max - min);
+                        await videoTrack.applyConstraints({ advanced: [{ zoom: targetZoom }] }).catch(e => console.log(e));
+                    }
+                }
+            } else if (data.action === 'toggle-blackout') {
+                toggleBlackout();
+            } else if (data.action === 'toggle-siren') {
+                toggleSiren();
+            } else if (data.action === 'vibrate') {
+                if ('vibrate' in navigator) {
+                    navigator.vibrate([500, 200, 500, 200, 800]);
+                }
+            }
+        });
+
+        document.addEventListener('visibilitychange', async () => {
+            if (wakeLock !== null && document.visibilityState === 'visible') {
+                await requestWakeLock();
+            }
+        });
+    </script>
+</body>
+</html><!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Câmera Transmissora</title>
+
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#008cba">
+    <script>
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('/sw.js');
+        }
+    </script>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 20px; margin: 0; }
+        video { width: 100%; max-width: 640px; background: #000; border: 2px solid #444; border-radius: 8px; margin-top: 10px; }
+        input { padding: 10px; border-radius: 5px; border: 1px solid #444; background: #222; color: #fff; text-align: center; font-size: 16px; }
+        .btn { padding: 10px 20px; border-radius: 5px; border: none; background: #28a745; color: #fff; font-size: 16px; cursor: pointer; margin-left: 5px; }
+        .btn:hover { background: #218838; }
+        .status { margin-top: 15px; color: #aaa; font-weight: bold; }
+        
+        /* Camada Modo Tela Preta (Blackout) */
+        #blackoutOverlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0;
+            width: 100vw; height: 100vh;
+            background: #000000;
+            z-index: 9999;
+            justify-content: center;
+            align-items: flex-end;
+            padding-bottom: 30px;
+            box-sizing: border-box;
+        }
+        #blackoutHint {
+            color: #222;
+            font-size: 12px;
+            user-select: none;
+        }
+    </style>
+</head>
+<body>
+    <h2>Câmera Transmissora</h2>
+    
+    <div id="setup">
+        <input type="text" id="cameraName" placeholder="Nome da Câmera (ex: Sala)">
+        <button class="btn" onclick="startCamera()">Iniciar Câmera</button>
+    </div>
+
+    <video id="localVideo" autoplay playsinline muted></video>
+    <audio id="remoteAudio" autoplay></audio>
+    <div class="status" id="status">Aguardando início...</div>
+
+    <!-- Tela Preta Discreta -->
+    <div id="blackoutOverlay" ondblclick="toggleBlackout(false)">
+        <span id="blackoutHint">Toque duplo para restaurar tela</span>
+    </div>
+
+    <script>
+        const socket = io();
+        const localVideo = document.getElementById('localVideo');
+        const remoteAudio = document.getElementById('remoteAudio');
+        const statusDiv = document.getElementById('status');
+        const blackoutOverlay = document.getElementById('blackoutOverlay');
+        
+        let localStream = null;
+        let peerConnections = {};
+        let wakeLock = null;
+        let currentFacingMode = 'environment';
+        let isTorchOn = false;
+        let isBlackout = false;
+
+        // Variáveis da Sirene (Web Audio API)
+        let audioCtx = null;
+        let sirenOsc = null;
+        let sirenInterval = null;
+        let isSirenActive = false;
+
+        const config = { 
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' },
+                { urls: 'stun:stun2.l.google.com:19302' },
+                { urls: 'stun:stun3.l.google.com:19302' },
+                { urls: 'stun:stun4.l.google.com:19302' },
+                {
+                    urls: 'turn:openrelay.metered.ca:80',
+                    username: 'openrelay',
+                    credential: 'openrelay'
+                },
+                {
+                    urls: 'turn:openrelay.metered.ca:443',
+                    username: 'openrelay',
+                    credential: 'openrelay'
+                }
+            ] 
+        };
+
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                }
+            } catch (err) {
+                console.log(`Wake Lock: ${err.message}`);
+            }
+        }
+
+        async function setupBatteryTelemetry() {
+            if ('getBattery' in navigator) {
+                try {
+                    const battery = await navigator.getBattery();
+                    const sendBattery = () => {
+                        socket.emit('camera-telemetry', {
+                            battery: Math.round(battery.level * 100),
+                            charging: battery.charging
+                        });
+                    };
+                    sendBattery();
+                    battery.addEventListener('levelchange', sendBattery);
+                    battery.addEventListener('chargingchange', sendBattery);
+                    setInterval(sendBattery, 30000); // Reforço a cada 30s
+                } catch (e) {
+                    console.log("Telemetria de bateria indisponível:", e);
+                }
+            }
+        }
+
+        async function getMediaStream() {
+            return await navigator.mediaDevices.getUserMedia({
+                video: { 
+                    facingMode: currentFacingMode,
+                    width: { ideal: 640 },
+                    height: { ideal: 480 },
+                    frameRate: { max: 30 }
+                },
+                audio: true
+            });
+        }
+
+        async function startCamera() {
+            const nameInput = document.getElementById('cameraName').value.trim();
+            if (!nameInput) {
+                alert("Por favor, digite um nome para esta câmera!");
+                return;
+            }
+
+            try {
+                localStream = await getMediaStream();
+                localVideo.srcObject = localStream;
+                document.getElementById('setup').style.display = 'none';
+                statusDiv.innerText = `Transmitindo como: "${nameInput}"`;
+                statusDiv.style.color = "#55ff55";
+
+                await requestWakeLock();
+                
+                let initialBattery = null;
+                let initialCharging = false;
+                if ('getBattery' in navigator) {
+                    const bat = await navigator.getBattery();
+                    initialBattery = Math.round(bat.level * 100);
+                    initialCharging = bat.charging;
+                }
+
+                socket.emit('register-camera', { 
+                    cameraName: nameInput,
+                    battery: initialBattery,
+                    charging: initialCharging
+                });
+
+                setupBatteryTelemetry();
+            } catch (e) {
+                alert("Erro ao acessar câmera/microfone: " + e.message);
+            }
+        }
+
+        function createPeerForMonitor(monitorSocketId) {
+            if (peerConnections[monitorSocketId]) {
+                peerConnections[monitorSocketId].close();
+            }
+
+            const pc = new RTCPeerConnection(config);
+            peerConnections[monitorSocketId] = pc;
+
+            if (localStream) {
+                localStream.getTracks().forEach(track => {
+                    pc.addTrack(track, localStream);
+                });
+            }
+
+            pc.ontrack = (event) => {
+                if (event.streams && event.streams[0]) {
+                    remoteAudio.srcObject = event.streams[0];
+                    remoteAudio.play().catch(e => console.log(e));
+                }
+            };
+
+            pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    socket.emit('candidate', {
+                        candidate: event.candidate,
+                        targetId: monitorSocketId,
+                        targetCameraId: monitorSocketId
+                    });
+                }
+            };
+
+            return pc;
+        }
+
+        socket.on('request-offer', async (data) => {
+            const monitorSocketId = data.requesterId || data.senderId || data.targetId;
+            if (!monitorSocketId) return;
+
+            const pc = createPeerForMonitor(monitorSocketId);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+
+            socket.emit('offer', {
+                offer: offer,
+                targetId: monitorSocketId,
+                targetCameraId: monitorSocketId
+            });
+        });
+
+        socket.on('answer', async (data) => {
+            const senderId = data.senderId || data.requesterId || data.targetId;
+            const pc = peerConnections[senderId];
+            if (pc) {
+                await pc.setRemoteDescription(new RTCSessionDescription(data.answer)).catch(e => console.log(e));
+            }
+        });
+
+        socket.on('candidate', async (data) => {
+            const senderId = data.senderId || data.requesterId || data.targetId;
+            const pc = peerConnections[senderId];
+            if (pc && data.candidate) {
+                await pc.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(e => console.log(e));
+            }
+        });
+
+        function toggleBlackout(forceState) {
+            isBlackout = (typeof forceState === 'boolean') ? forceState : !isBlackout;
+            blackoutOverlay.style.display = isBlackout ? 'flex' : 'none';
+        }
+
+        function toggleSiren() {
+            if (isSirenActive) {
+                clearInterval(sirenInterval);
+                if (sirenOsc) {
+                    sirenOsc.stop();
+                    sirenOsc.disconnect();
+                }
+                isSirenActive = false;
+            } else {
+                try {
+                    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+                    sirenOsc = audioCtx.createOscillator();
+                    const gainNode = audioCtx.createGain();
+                    
+                    sirenOsc.type = 'sawtooth';
+                    sirenOsc.frequency.setValueAtTime(650, audioCtx.currentTime);
+                    gainNode.gain.setValueAtTime(1.0, audioCtx.currentTime);
+
+                    sirenOsc.connect(gainNode);
+                    gainNode.connect(audioCtx.destination);
+                    sirenOsc.start();
+
+                    let high = true;
+                    sirenInterval = setInterval(() => {
+                        if (sirenOsc && audioCtx) {
+                            sirenOsc.frequency.exponentialRampToValueAtTime(high ? 1150 : 650, audioCtx.currentTime + 0.35);
+                            high = !high;
+                        }
+                    }, 400);
+
+                    isSirenActive = true;
+                } catch (e) {
+                    console.log("Erro ao iniciar sirene:", e);
+                }
+            }
+        }
+
+        socket.on('camera-control', async (data) => {
+            if (data.action === 'toggle-camera') {
+                try {
+                    currentFacingMode = (currentFacingMode === 'environment') ? 'user' : 'environment';
+                    isTorchOn = false;
+                    
+                    if (localStream) {
+                        localStream.getTracks().forEach(track => track.stop());
+                    }
+
+                    localStream = await getMediaStream();
+                    localVideo.srcObject = localStream;
+
+                    const newVideoTrack = localStream.getVideoTracks()[0];
+
+                    for (let monitorId in peerConnections) {
+                        const pc = peerConnections[monitorId];
+                        const senders = pc.getSenders();
+                        const videoSender = senders.find(s => s.track && s.track.kind === 'video');
+                        if (videoSender) {
+                            await videoSender.replaceTrack(newVideoTrack);
+                        }
+                    }
+                } catch (err) {
+                    console.log("Erro ao alternar câmera:", err);
+                }
+            } else if (data.action === 'toggle-torch') {
+                if (localStream) {
+                    const videoTrack = localStream.getVideoTracks()[0];
+                    const capabilities = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+                    if (capabilities.torch) {
+                        isTorchOn = !isTorchOn;
+                        await videoTrack.applyConstraints({ advanced: [{ torch: isTorchOn }] });
+                    }
+                }
+            } else if (data.action === 'set-zoom') {
+                if (localStream) {
+                    const videoTrack = localStream.getVideoTracks()[0];
+                    const capabilities = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+                    if (capabilities.zoom) {
+                        const min = capabilities.zoom.min || 1;
+                        const max = capabilities.zoom.max || 4;
+                        // Mapeia o slider (1 a 4) proporcionalmente à capacidade real da lente
+                        const targetZoom = min + ((data.value - 1) / 3) * (max - min);
+                        await videoTrack.applyConstraints({ advanced: [{ zoom: targetZoom }] }).catch(e => console.log(e));
+                    }
+                }
+            } else if (data.action === 'toggle-blackout') {
+                toggleBlackout();
+            } else if (data.action === 'toggle-siren') {
+                toggleSiren();
+            } else if (data.action === 'vibrate') {
+                if ('vibrate' in navigator) {
+                    navigator.vibrate([500, 200, 500, 200, 800]);
                 }
             }
         });
