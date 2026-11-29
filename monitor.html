@@ -18,19 +18,68 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <style>
-        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 20px; }
-        video { width: 100%; max-width: 640px; background: #000; border: 2px solid #444; border-radius: 8px; display: none; cursor: pointer; }
-        .status { margin-top: 15px; color: #aaa; font-weight: bold; }
+        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 15px; }
+        video { width: 100%; max-width: 640px; background: #000; border: 2px solid #444; border-radius: 8px; display: none; }
+        .status { margin-top: 12px; color: #aaa; font-weight: bold; }
+        .telemetry-bar { 
+            display: none; 
+            margin: 10px auto; 
+            padding: 8px 15px; 
+            background: #1e1e1e; 
+            border: 1px solid #333; 
+            border-radius: 20px; 
+            max-width: 400px; 
+            font-size: 14px; 
+            color: #4caf50; 
+        }
         #lockScreen { margin-top: 50px; }
-        input, select { padding: 10px; border-radius: 5px; border: 1px solid #444; background: #222; color: #fff; text-align: center; font-size: 16px; margin: 5px; }
+        input[type="password"], select { padding: 10px; border-radius: 5px; border: 1px solid #444; background: #222; color: #fff; text-align: center; font-size: 16px; margin: 5px; }
         .btn { padding: 10px 20px; border-radius: 5px; border: none; background: #008cba; color: #fff; font-size: 16px; cursor: pointer; margin: 5px; }
         .btn:hover { background: #005f73; }
-        .controls-remote { margin-top: 15px; display: none; justify-content: center; gap: 10px; flex-wrap: wrap; }
-        .btn-ctrl { padding: 12px 20px; border-radius: 6px; border: none; background: #ff9800; color: #000; font-size: 16px; font-weight: bold; cursor: pointer; user-select: none; }
-        .btn-ctrl:active { background: #e68a00; }
-        .btn-mic { background: #4caf50; color: #fff; }
+        
+        .controls-remote { margin-top: 15px; display: none; justify-content: center; gap: 8px; flex-wrap: wrap; max-width: 640px; margin-left: auto; margin-right: auto; }
+        .btn-ctrl { padding: 12px 14px; border-radius: 6px; border: none; background: #ff9800; color: #000; font-size: 14px; font-weight: bold; cursor: pointer; user-select: none; flex: 1 1 42%; max-width: 220px; }
+        .btn-ctrl:active { opacity: 0.8; }
+        
+        .btn-mic { background: #4caf50; color: #fff; flex: 1 1 90%; max-width: 450px; font-size: 16px; padding: 14px; }
         .btn-mic.talking { background: #f44336; animation: pulse 1s infinite; }
-        .cam-selector { margin-bottom: 15px; display: none; }
+        
+        .btn-siren { background: #d32f2f; color: #fff; }
+        .btn-blackout { background: #37474f; color: #fff; }
+        .btn-snap { background: #008cba; color: #fff; }
+        .btn-vibrate { background: #7b1fa2; color: #fff; }
+
+        .btn-emergency { 
+            background: #b71c1c; 
+            color: #fff; 
+            border: 2px solid #ff5252; 
+            text-decoration: none; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center;
+            flex: 1 1 90%; 
+            max-width: 450px;
+            font-size: 16px;
+            padding: 14px;
+            border-radius: 6px;
+            font-weight: bold;
+            margin-top: 4px;
+            box-sizing: border-box;
+        }
+        .btn-emergency:active { background: #8e0000; }
+
+        .zoom-control {
+            display: none;
+            margin: 12px auto;
+            max-width: 450px;
+            background: #1c1c1c;
+            padding: 10px 15px;
+            border-radius: 8px;
+            border: 1px solid #333;
+        }
+        .zoom-control input[type="range"] { width: 100%; margin-top: 6px; accent-color: #008cba; }
+
+        .cam-selector { margin-bottom: 10px; display: none; }
         @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.6; } 100% { opacity: 1; } }
     </style>
 </head>
@@ -47,20 +96,39 @@
 
     <!-- Seletor de Câmeras -->
     <div class="cam-selector" id="camSelectorContainer">
-        <label for="cameraSelect">Selecione a Câmera: </label>
+        <label for="cameraSelect">Câmera: </label>
         <select id="cameraSelect" onchange="connectToSelectedCamera()">
             <option value="">Aguardando câmeras...</option>
         </select>
     </div>
 
+    <!-- Barra de Telemetria -->
+    <div class="telemetry-bar" id="telemetryBar">
+        🔋 Bateria: <span id="batLevel">--</span>% <span id="batCharging"></span>
+    </div>
+
     <!-- Player de Vídeo -->
     <video id="remoteVideo" autoplay playsinline muted controls></video>
+    <canvas id="snapshotCanvas" style="display: none;"></canvas>
+
+    <!-- Controle de Zoom -->
+    <div class="zoom-control" id="zoomContainer">
+        <label for="zoomSlider">🔍 Zoom Digital: <span id="zoomValue">1.0</span>x</label>
+        <input type="range" id="zoomSlider" min="1" max="4" step="0.2" value="1" oninput="updateZoom(this.value)">
+    </div>
     
     <!-- Controles Remotos -->
     <div class="controls-remote" id="remoteControls">
-        <button class="btn-ctrl" onclick="sendControl('toggle-camera')">🔄 Alternar Câmera</button>
-        <button class="btn-ctrl" onclick="sendControl('toggle-torch')">🔦 Alternar Lanterna</button>
         <button class="btn-ctrl btn-mic" id="btnMic">🎤 Pressione para Falar</button>
+        <button class="btn-ctrl" onclick="sendControl('toggle-camera')">🔄 Alternar Câmera</button>
+        <button class="btn-ctrl" onclick="sendControl('toggle-torch')">🔦 Lanterna</button>
+        <button class="btn-ctrl btn-snap" onclick="takeSnapshot()">📸 Tirar Foto</button>
+        <button class="btn-ctrl btn-blackout" onclick="sendControl('toggle-blackout')">🌑 Tela Preta</button>
+        <button class="btn-ctrl btn-siren" onclick="sendControl('toggle-siren')">🚨 Sirene</button>
+        <button class="btn-ctrl btn-vibrate" onclick="sendControl('vibrate')">📳 Vibrar</button>
+        <a href="tel:190" class="btn-emergency" onclick="return confirm('Deseja abrir o discador para ligar para a Polícia (190)?')">
+            🚓 Emergência 190
+        </a>
     </div>
 
     <div class="status" id="status" style="display: none;">Selecione uma câmera acima...</div>
@@ -73,6 +141,10 @@
         const statusDiv = document.getElementById('status');
         const lockScreen = document.getElementById('lockScreen');
         const remoteControls = document.getElementById('remoteControls');
+        const zoomContainer = document.getElementById('zoomContainer');
+        const telemetryBar = document.getElementById('telemetryBar');
+        const batLevelSpan = document.getElementById('batLevel');
+        const batChargingSpan = document.getElementById('batCharging');
         const camSelectorContainer = document.getElementById('camSelectorContainer');
         const cameraSelect = document.getElementById('cameraSelect');
         const errorMsg = document.getElementById('errorMsg');
@@ -120,6 +192,7 @@
                 lockScreen.style.display = 'none';
                 remoteVideo.style.display = 'inline-block';
                 remoteControls.style.display = 'flex';
+                zoomContainer.style.display = 'block';
                 camSelectorContainer.style.display = 'block';
                 statusDiv.style.display = 'block';
                 
@@ -132,9 +205,26 @@
         function getCameraLabel(camData) {
             if (!camData) return 'Câmera';
             if (typeof camData === 'object') {
-                return camData.cameraName || camData.name || 'Câmera';
+                return camData.name || camData.cameraName || 'Câmera';
             }
             return camData;
+        }
+
+        function renderTelemetry(camId) {
+            const cam = activeCamerasList[camId];
+            if (cam && typeof cam === 'object' && cam.battery !== null && cam.battery !== undefined) {
+                telemetryBar.style.display = 'block';
+                batLevelSpan.innerText = cam.battery;
+                batChargingSpan.innerText = cam.charging ? '⚡ (Carregando)' : '';
+                
+                if (cam.battery <= 20 && !cam.charging) {
+                    telemetryBar.style.color = '#ff5252';
+                } else {
+                    telemetryBar.style.color = '#4caf50';
+                }
+            } else {
+                telemetryBar.style.display = 'none';
+            }
         }
 
         socket.on('update-camera-list', (cameras) => {
@@ -149,9 +239,25 @@
                 cameraSelect.appendChild(option);
             }
 
+            if (selectedCameraId && cameras[selectedCameraId]) {
+                renderTelemetry(selectedCameraId);
+            } else {
+                telemetryBar.style.display = 'none';
+            }
+
             if (Object.keys(cameras).length === 0) {
                 statusDiv.innerText = "Nenhuma câmera online no momento.";
                 statusDiv.style.color = "#aaa";
+            }
+        });
+
+        socket.on('update-telemetry', (data) => {
+            if (activeCamerasList[data.cameraId]) {
+                activeCamerasList[data.cameraId].battery = data.battery;
+                activeCamerasList[data.cameraId].charging = data.charging;
+                if (data.cameraId === selectedCameraId) {
+                    renderTelemetry(selectedCameraId);
+                }
             }
         });
 
@@ -160,8 +266,13 @@
             if (!selectedCameraId) {
                 statusDiv.innerText = "Selecione uma câmera acima.";
                 statusDiv.style.color = "#aaa";
+                telemetryBar.style.display = 'none';
                 return;
             }
+
+            renderTelemetry(selectedCameraId);
+            document.getElementById('zoomSlider').value = 1;
+            document.getElementById('zoomValue').innerText = '1.0';
 
             const camName = getCameraLabel(activeCamerasList[selectedCameraId]);
             statusDiv.innerText = `Conectando a ${camName}...`;
@@ -200,11 +311,7 @@
                         remoteVideo.load();
                         const playPromise = remoteVideo.play();
                         if (playPromise !== undefined) {
-                            playPromise.then(() => {
-                                console.log("Vídeo exibido com sucesso!");
-                            }).catch(error => {
-                                console.log("Autoplay retido:", error);
-                            });
+                            playPromise.catch(error => console.log("Autoplay:", error));
                         }
                     }
 
@@ -248,7 +355,7 @@
             }
         });
 
-        function sendControl(action) {
+        function sendControl(action, value = null) {
             if (!selectedCameraId) {
                 alert("Selecione uma câmera primeiro!");
                 return;
@@ -256,8 +363,33 @@
             socket.emit('camera-control', { 
                 targetCameraId: selectedCameraId, 
                 targetId: selectedCameraId,
-                action: action 
+                action: action,
+                value: value
             });
+        }
+
+        function updateZoom(val) {
+            document.getElementById('zoomValue').innerText = parseFloat(val).toFixed(1);
+            sendControl('set-zoom', parseFloat(val));
+        }
+
+        function takeSnapshot() {
+            if (!remoteVideo.srcObject || remoteVideo.videoWidth === 0) {
+                alert("Aguarde o vídeo carregar para capturar a foto.");
+                return;
+            }
+            const canvas = document.getElementById('snapshotCanvas');
+            canvas.width = remoteVideo.videoWidth;
+            canvas.height = remoteVideo.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(remoteVideo, 0, 0, canvas.width, canvas.height);
+
+            const camName = getCameraLabel(activeCamerasList[selectedCameraId]).replace(/[^a-z0-9]/gi, '_');
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+            const link = document.createElement('a');
+            link.download = `Sandapp_${camName}_${timestamp}.jpg`;
+            link.href = canvas.toDataURL('image/jpeg', 0.92);
+            link.click();
         }
 
         function startTalking(e) {
