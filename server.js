@@ -42,6 +42,17 @@ io.on('connection', (socket) => {
         }
     });
 
+    // Alerta de Movimento (Câmera -> Monitores)
+    socket.on('motion-detected', () => {
+        if (cameras[socket.id]) {
+            io.emit('motion-alert', {
+                cameraId: socket.id,
+                cameraName: cameras[socket.id].name,
+                timestamp: new Date().toLocaleTimeString('pt-BR')
+            });
+        }
+    });
+
     // Registro do Monitor
     socket.on('register-monitor', () => {
         monitors.add(socket.id);
@@ -95,7 +106,7 @@ io.on('connection', (socket) => {
         }
     });
 
-    // Controles Remotos (Câmera, Lanterna, Zoom, Sirene, Tela Preta, Vibração)
+    // Controles Remotos (Câmera, Lanterna, Zoom, Sirene, Tela Preta, Vibração, Movimento)
     socket.on('camera-control', (data) => {
         const targetCamId = data.targetCameraId || data.targetId;
         if (targetCamId) {
@@ -121,3 +132,4 @@ const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
 });
+
