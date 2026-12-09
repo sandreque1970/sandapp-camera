@@ -18,8 +18,24 @@
 
     <script src="/socket.io/socket.io.js"></script>
     <style>
-        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 15px; }
-        video { width: 100%; max-width: 640px; background: #000; border: 2px solid #444; border-radius: 8px; display: none; }
+        body { background: #111; color: #fff; font-family: sans-serif; text-align: center; padding: 15px; transition: background 0.3s; }
+        video { width: 100%; max-width: 640px; background: #000; border: 3px solid #444; border-radius: 8px; display: none; transition: border-color 0.2s, box-shadow 0.2s; }
+        video.motion-triggered { border-color: #ff1744; box-shadow: 0 0 20px #ff1744; }
+        
+        .motion-banner {
+            display: none;
+            margin: 10px auto;
+            padding: 12px;
+            max-width: 600px;
+            background: #b71c1c;
+            border: 2px solid #ff5252;
+            border-radius: 8px;
+            color: #fff;
+            font-weight: bold;
+            font-size: 16px;
+            animation: pulse 0.8s infinite;
+        }
+
         .status { margin-top: 12px; color: #aaa; font-weight: bold; }
         .telemetry-bar { 
             display: none; 
@@ -44,6 +60,9 @@
         .btn-mic { background: #4caf50; color: #fff; flex: 1 1 90%; max-width: 450px; font-size: 16px; padding: 14px; }
         .btn-mic.talking { background: #f44336; animation: pulse 1s infinite; }
         
+        .btn-motion { background: #2e7d32; color: #fff; flex: 1 1 90%; max-width: 450px; }
+        .btn-motion.muted { background: #555; color: #ccc; }
+
         .btn-siren { background: #d32f2f; color: #fff; }
         .btn-blackout { background: #37474f; color: #fff; }
         .btn-snap { background: #008cba; color: #fff; }
@@ -102,6 +121,11 @@
         </select>
     </div>
 
+    <!-- Banner de Alerta de Movimento -->
+    <div class="motion-banner" id="motionBanner">
+        ⚠️ MOVIMENTO DETECTADO!
+    </div>
+
     <!-- Barra de Telemetria -->
     <div class="telemetry-bar" id="telemetryBar">
         🔋 Bateria: <span id="batLevel">--</span>% <span id="batCharging"></span>
@@ -120,6 +144,7 @@
     <!-- Controles Remotos -->
     <div class="controls-remote" id="remoteControls">
         <button class="btn-ctrl btn-mic" id="btnMic">🎤 Pressione para Falar</button>
+        <button class="btn-ctrl btn-motion" id="btnMotionAlarm" onclick="toggleMotionAlarm()">🔔 Alarme Movimento: ATIVO</button>
         <button class="btn-ctrl" onclick="sendControl('toggle-camera')">🔄 Alternar Câmera</button>
         <button class="btn-ctrl" onclick="sendControl('toggle-torch')">🔦 Lanterna</button>
         <button class="btn-ctrl btn-snap" onclick="takeSnapshot()">📸 Tirar Foto</button>
@@ -143,6 +168,8 @@
         const remoteControls = document.getElementById('remoteControls');
         const zoomContainer = document.getElementById('zoomContainer');
         const telemetryBar = document.getElementById('telemetryBar');
+        const motionBanner = document.getElementById('motionBanner');
+        const btnMotionAlarm = document.getElementById('btnMotionAlarm');
         const batLevelSpan = document.getElementById('batLevel');
         const batChargingSpan = document.getElementById('batCharging');
         const camSelectorContainer = document.getElementById('camSelectorContainer');
@@ -154,6 +181,9 @@
         let selectedCameraId = null;
         let peerConnection = null;
         let localMicStream = null;
+        let motionAlarmActive = true;
+        let alarmAudioCtx = null;
+        let bannerTimeout = null;
 
         const config = { 
             iceServers: [
@@ -175,6 +205,75 @@
             ] 
         };
 
+        function unlockAlarmAudio() {
+            if (!alarmAudioCtx) {
+                alarmAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (alarmAudioCtx.state === 'suspended') {
+                alarmAudioCtx.resume();
+            }
+        }
+
+        function playMotionBeep() {
+            try {
+                unlockAlarmAudio();
+                const now = alarmAudioCtx.currentTime;
+                
+                // Bipe duplo agudo de alerta
+                [0, 0.22].forEach((offset) => {
+                    const osc = alarmAudioCtx.createOscillator();
+                    const gain = alarmAudioCtx.createGain();
+                    osc.type = 'square';
+                    osc.frequency.setValueAtTime(980, now + offset);
+                    gain.gain.setValueAtTime(0.4, now + offset);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + offset + 0.16);
+                    
+                    osc.connect(gain);
+                    gain.connect(alarmAudioCtx.destination);
+                    osc.start(now + offset);
+                    osc.stop(now + offset + 0.16);
+                });
+            } catch (e) {
+                console.log("Erro ao tocar alerta:", e);
+            }
+        }
+
+        function toggleMotionAlarm() {
+            unlockAlarmAudio();
+            motionAlarmActive = !motionAlarmActive;
+            if (motionAlarmActive) {
+                btnMotionAlarm.innerText = "🔔 Alarme Movimento: ATIVO";
+                btnMotionAlarm.classList.remove('muted');
+            } else {
+                btnMotionAlarm.innerText = "🔕 Alarme Movimento: MUDO";
+                btnMotionAlarm.classList.add('muted');
+                motionBanner.style.display = 'none';
+                remoteVideo.classList.remove('motion-triggered');
+            }
+            if (selectedCameraId) {
+                sendControl('set-motion', motionAlarmActive);
+            }
+        }
+
+        socket.on('motion-alert', (data) => {
+            if (!motionAlarmActive) return;
+
+            motionBanner.innerText = `⚠️ MOVIMENTO DETECTADO: ${data.cameraName} (${data.timestamp})`;
+            motionBanner.style.display = 'block';
+            remoteVideo.classList.add('motion-triggered');
+            
+            playMotionBeep();
+            if ('vibrate' in navigator) {
+                navigator.vibrate([300, 100, 300]);
+            }
+
+            clearTimeout(bannerTimeout);
+            bannerTimeout = setTimeout(() => {
+                motionBanner.style.display = 'none';
+                remoteVideo.classList.remove('motion-triggered');
+            }, 4500);
+        });
+
         async function initMicStream() {
             try {
                 localMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
@@ -187,6 +286,7 @@
         async function checkPassword() {
             const inputVal = document.getElementById('passInput').value;
             if (inputVal === SENHA_CORRETA) {
+                unlockAlarmAudio(); // Aproveita o toque no botão Acessar para liberar o som do alarme
                 await initMicStream();
 
                 lockScreen.style.display = 'none';
@@ -422,3 +522,4 @@
     </script>
 </body>
 </html>
+
